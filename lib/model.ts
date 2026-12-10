@@ -42,6 +42,8 @@ export interface BoardRow {
   name: string;
   rank: number;
   implied_value_usd: number;
+  launch_odds: number;
+  base_implied_value_usd: number;
   farm_steps: string[];
   category: string;
   chains: string[];
@@ -65,7 +67,9 @@ export interface CompactRadarRow {
   g: number | null; // change_7d
   l: string | null; // listed_at
   w: 0 | 1;    // on_watchlist
-  iv: number;  // implied_value_usd
+  iv: number;  // implied_value_usd = expected value (base implied x P(launch))
+  o: number;   // launch_odds P(launch), fitted logistic regression
+  bi: number;  // base_implied_value_usd before P(launch)
   m: number;   // category_multiple
   cg: number;  // clamped_change_7d
   gf: number;  // growth_factor
@@ -91,7 +95,8 @@ export interface RadarPayload {
   watchlist_count: number;
   discovery_count: number;
   global_median_mcap_tvl: number;
-  fdv_expansion: number;
+  size_curve: SizeCurve;
+  validation: ValidationMetrics;
   benchmarks: Record<string, { n: number; med: number; mult: number; peers: Array<{ s: string; n: string; r: number }> }>;
   rows: CompactRadarRow[];
   live_comps: LiveTokenComp[];
@@ -304,6 +309,266 @@ export function buildFarmSteps(
   return { steps, estCostUsd: estGasTotal, estHoldDays: holdDays };
 }
 
+// ---- v2: fitted launch-odds + size curve + held-out validation ----
+// Every fitted value comes from the snapshot itself; nothing is hardcoded.
+// Splits use a fixed-seed PRNG so runs are deterministic.
+
+export interface OddsModel {
+  weights: number[];
+  means: number[];
+  sds: number[];
+  intercept: number;
+}
+
+export interface SizeCurve {
+  intercept: number;
+  slope: number;
+  residualSd: number;
+}
+
+export interface ValidationMetrics {
+  oddsAuc: number;
+  oddsBrier: number;
+  valueCorr: number;
+  valueMape: number;
+  nTrain: number;
+  nTest: number;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function seededShuffle<T>(arr: T[], seed: number): T[] {
+  const out = [...arr];
+  const rnd = mulberry32(seed);
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    const tmp = out[i]!;
+    out[i] = out[j]!;
+    out[j] = tmp;
+  }
+  return out;
+}
+
+function sigmoid(x: number): number {
+  if (x >= 0) return 1 / (1 + Math.exp(-x));
+  const e = Math.exp(x);
+  return e / (1 + e);
+}
+
+function columnStats(X: number[][]): { means: number[]; sds: number[] } {
+  const d = X[0]!.length;
+  const means: number[] = [];
+  const sds: number[] = [];
+  for (let j = 0; j < d; j++) {
+    const col = X.map((row) => row[j]!);
+    const m = col.reduce((a, b) => a + b, 0) / col.length;
+    const v = col.reduce((a, b) => a + (b - m) * (b - m), 0) / col.length;
+    means.push(m);
+    sds.push(Math.sqrt(v) || 1);
+  }
+  return { means, sds };
+}
+
+function scaleRow(row: number[], means: number[], sds: number[]): number[] {
+  return row.map((v, j) => (v - means[j]!) / sds[j]!);
+}
+
+function trainLogistic(
+  X: number[][],
+  y: number[],
+  l2 = 0.1,
+  iters = 800,
+  lr = 0.5
+): { weights: number[]; intercept: number } {
+  const d = X[0]!.length;
+  const weights = new Array<number>(d).fill(0);
+  let intercept = 0;
+  const n = X.length;
+  for (let it = 0; it < iters; it++) {
+    const gw = new Array<number>(d).fill(0);
+    let gi = 0;
+    for (let i = 0; i < n; i++) {
+      const row = X[i]!;
+      let z = intercept;
+      for (let j = 0; j < d; j++) z += weights[j]! * row[j]!;
+      const err = sigmoid(z) - y[i]!;
+      gi += err;
+      for (let j = 0; j < d; j++) gw[j]! += err * row[j]!;
+    }
+    for (let j = 0; j < d; j++) {
+      weights[j]! -= lr * (gw[j]! / n + l2 * weights[j]!);
+    }
+    intercept -= lr * (gi / n);
+  }
+  return { weights, intercept };
+}
+
+function aucScore(yTrue: number[], yScore: number[]): number {
+  const pos = yScore.filter((_, i) => yTrue[i] === 1);
+  const neg = yScore.filter((_, i) => yTrue[i] === 0);
+  if (pos.length === 0 || neg.length === 0) return 0.5;
+  let wins = 0;
+  for (const p of pos) for (const q of neg) wins += p > q ? 1 : p === q ? 0.5 : 0;
+  return wins / (pos.length * neg.length);
+}
+
+function brierScore(yTrue: number[], yScore: number[]): number {
+  const n = yTrue.length;
+  return yTrue.reduce((s, y, i) => s + (yScore[i]! - y) ** 2, 0) / n;
+}
+
+function pearson(xs: number[], ys: number[]): number {
+  const n = xs.length;
+  if (n < 2) return 0;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  let syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i]! - mx) * (ys[i]! - my);
+    sxx += (xs[i]! - mx) ** 2;
+    syy += (ys[i]! - my) ** 2;
+  }
+  return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : 0;
+}
+
+export function fitSizeCurve(peers: Array<{ tvl: number; mcap: number }>): SizeCurve {
+  const xs = peers.map((p) => Math.log(Math.max(1, p.tvl)));
+  const ys = peers.map((p) => Math.log(Math.max(1, p.mcap)));
+  const n = xs.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n;
+  const my = ys.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0;
+  let sxx = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (xs[i]! - mx) * (ys[i]! - my);
+    sxx += (xs[i]! - mx) ** 2;
+  }
+  const slope = sxx > 0 ? sxy / sxx : 1;
+  const intercept = my - slope * mx;
+  const resid = ys.map((y, i) => y - (intercept + slope * xs[i]!));
+  const sd = Math.sqrt(resid.reduce((a, b) => a + b * b, 0) / Math.max(1, n));
+  return { intercept: round4(intercept), slope: round4(slope), residualSd: round4(sd) };
+}
+
+export function categoryLaunchRates(protocols: SnapshotProtocol[]): {
+  byCat: Map<string, number>;
+  global: number;
+} {
+  const counts = new Map<string, { pos: number; tot: number }>();
+  let pos = 0;
+  for (const p of protocols) {
+    const launched = p.gecko_id !== null || p.symbol !== null ? 1 : 0;
+    pos += launched;
+    const cat = p.category ?? 'Uncategorized';
+    const c = counts.get(cat) ?? { pos: 0, tot: 0 };
+    c.pos += launched;
+    c.tot += 1;
+    counts.set(cat, c);
+  }
+  const global = pos / protocols.length;
+  const byCat = new Map<string, number>();
+  for (const [cat, c] of counts) {
+    byCat.set(cat, (c.pos + 2 * global) / (c.tot + 2));
+  }
+  return { byCat, global };
+}
+
+function oddsFeatures(
+  p: SnapshotProtocol,
+  asOf: string,
+  catRate: Map<string, number>,
+  globalRate: number
+): number[] {
+  const cat = p.category ?? 'Uncategorized';
+  const r = clamp(catRate.get(cat) ?? globalRate, 0.01, 0.99);
+  const catLogit = Math.log(r / (1 - r));
+  const age = computeAgeDays(asOf, p.listed_at);
+  return [
+    Math.log(Math.max(1, p.tvl_usd)),
+    catLogit,
+    Math.log1p(p.chains.length),
+    Math.log1p(age ?? 365),
+    clamp(p.change_7d ?? 0, -50, 100) / 100,
+  ];
+}
+
+export function fitOddsModel(protocols: SnapshotProtocol[], asOf: string): OddsModel {
+  const { byCat, global } = categoryLaunchRates(protocols);
+  const X = protocols.map((p) => oddsFeatures(p, asOf, byCat, global));
+  const y = protocols.map((p) => (p.gecko_id !== null || p.symbol !== null ? 1 : 0));
+  const { means, sds } = columnStats(X);
+  const Xs = X.map((row) => scaleRow(row, means, sds));
+  const { weights, intercept } = trainLogistic(Xs, y);
+  return { weights, means, sds, intercept };
+}
+
+export function predictOdds(p: SnapshotProtocol, asOf: string, model: OddsModel, catRate: Map<string, number>, globalRate: number): number {
+  const feats = scaleRow(oddsFeatures(p, asOf, catRate, globalRate), model.means, model.sds);
+  let z = model.intercept;
+  for (let j = 0; j < feats.length; j++) z += model.weights[j]! * feats[j]!;
+  return round4(clamp(sigmoid(z), 0.01, 0.99));
+}
+
+export function heldOutValidation(protocols: SnapshotProtocol[], asOf: string): ValidationMetrics {
+  const seeds = [7, 42];
+  let aucSum = 0;
+  let brierSum = 0;
+  let corrSum = 0;
+  let mapeSum = 0;
+  let nTrain = 0;
+  let nTest = 0;
+  for (const seed of seeds) {
+    const shuffled = seededShuffle(protocols, seed);
+    const cut = Math.floor(shuffled.length * 0.8);
+    const train = shuffled.slice(0, cut);
+    const test = shuffled.slice(cut);
+    nTrain = train.length;
+    nTest = test.length;
+    const { byCat, global } = categoryLaunchRates(train);
+    const Xtr = train.map((p) => oddsFeatures(p, asOf, byCat, global));
+    const ytr = train.map((p) => (p.gecko_id !== null || p.symbol !== null ? 1 : 0));
+    const { means, sds } = columnStats(Xtr);
+    const XtrS = Xtr.map((row) => scaleRow(row, means, sds));
+    const { weights, intercept } = trainLogistic(XtrS, ytr);
+    const Xte = test.map((p) => scaleRow(oddsFeatures(p, asOf, byCat, global), means, sds));
+    const yte = test.map((p) => (p.gecko_id !== null || p.symbol !== null ? 1 : 0));
+    const pte = Xte.map((row) => sigmoid(intercept + row.reduce((s, v, j) => s + weights[j]! * v, 0)));
+    aucSum += aucScore(yte, pte);
+    brierSum += brierScore(yte, pte);
+    const trainPeers = train
+      .filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0)
+      .map((p) => ({ tvl: p.tvl_usd, mcap: p.mcap_usd! }));
+    const testPeers = test.filter((p) => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0);
+    const curve = fitSizeCurve(trainPeers);
+    const pred = testPeers.map((p) => curve.intercept + curve.slope * Math.log(Math.max(1, p.tvl_usd)));
+    const actual = testPeers.map((p) => Math.log(Math.max(1, p.mcap_usd!)));
+    corrSum += pearson(pred, actual);
+    mapeSum +=
+      actual.reduce((s, a, i) => s + Math.abs(Math.exp(pred[i]!) - Math.exp(a)) / Math.exp(a), 0) /
+      Math.max(1, actual.length);
+  }
+  const k = seeds.length;
+  return {
+    oddsAuc: round4(aucSum / k),
+    oddsBrier: round4(brierSum / k),
+    valueCorr: round4(corrSum / k),
+    valueMape: round4(mapeSum / k),
+    nTrain,
+    nTest,
+  };
+}
+
 export function buildRadarModel(snapshot: Snapshot): {
   board: BoardRow[];
   payload: RadarPayload;
@@ -321,16 +586,48 @@ export function buildRadarModel(snapshot: Snapshot): {
     .sort((a, b) => a - b);
   const fallbackAgeDays = datedAges.length > 0 ? Math.round(median(datedAges)) : 365;
 
+  // v2: fitted models, all derived from the snapshot itself.
+  // Size curve replaces the hardcoded 1.75x FDV expansion: predicted
+  // log(mcap) = intercept + slope * log(TVL), fitted on live-token peers.
+  const sizePeers = snapshot.protocols
+    .filter(
+      (p) =>
+        (p.gecko_id !== null || p.symbol !== null) &&
+        p.mcap_usd !== null &&
+        p.mcap_usd > 0 &&
+        p.tvl_usd > 0 &&
+        !EXCLUDED_CATEGORIES.has(p.category ?? 'Uncategorized')
+    )
+    .map((p) => ({ tvl: p.tvl_usd, mcap: p.mcap_usd! }));
+  const sizeCurve = fitSizeCurve(sizePeers);
+  // Launch-odds model fitted on all 758 protocols (launched vs pre-token).
+  const oddsModel = fitOddsModel(snapshot.protocols, snapshot.as_of);
+  const { byCat: catRates, global: globalRate } = categoryLaunchRates(snapshot.protocols);
+  // Held-out validation, two seeds, reported on the dashboard cover.
+  const validation = heldOutValidation(snapshot.protocols, snapshot.as_of);
+
   const scored = candidates.map((p) => {
     const cat = p.category ?? 'Uncategorized';
-    const bench = byCategory.get(cat) ?? {
-      category: cat,
-      peer_count: 0,
-      median_mcap_tvl: globalMedian,
-      launch_multiple: round4(clamp(globalMedian * FDV_EXPANSION, 0.25, 1.60)),
-      peers: [],
-    };
-    const { implied_value_usd, breakdown } = computeImpliedValue(p, bench.launch_multiple, snapshot.as_of, fallbackAgeDays);
+    // Fitted multiple from the size curve at this protocol's TVL, clamped
+    // to the same [0.25, 1.60] band the old launch multiple used.
+    const fittedMultiple = round4(
+      clamp(
+        Math.exp(sizeCurve.intercept + sizeCurve.slope * Math.log(Math.max(1, p.tvl_usd))) /
+          Math.max(1, p.tvl_usd),
+        0.25,
+        1.6
+      )
+    );
+    const { implied_value_usd: baseImplied, breakdown } = computeImpliedValue(
+      p,
+      fittedMultiple,
+      snapshot.as_of,
+      fallbackAgeDays
+    );
+    const launchOdds = predictOdds(p, snapshot.as_of, oddsModel, catRates, globalRate);
+    // Rank by expected value so implied_value_usd stays non-increasing
+    // with rank (the board validity rule): implied = base x P(launch).
+    const implied_value_usd = Math.max(1, Math.round(baseImplied * launchOdds));
     const { steps, estCostUsd, estHoldDays } = buildFarmSteps(p, breakdown);
     const onWatchlist = watchlistSet.has(p.slug);
 
@@ -339,6 +636,8 @@ export function buildRadarModel(snapshot: Snapshot): {
       name: p.name,
       rank: 0,
       implied_value_usd,
+      launch_odds: launchOdds,
+      base_implied_value_usd: baseImplied,
       farm_steps: steps,
       category: cat,
       chains: p.chains,
@@ -419,6 +718,8 @@ export function buildRadarModel(snapshot: Snapshot): {
     l: r.listed_at,
     w: r.on_watchlist ? 1 : 0,
     iv: r.implied_value_usd,
+    o: r.launch_odds,
+    bi: r.base_implied_value_usd,
     m: r.breakdown.category_multiple,
     cg: r.breakdown.clamped_change_7d,
     gf: r.breakdown.growth_factor,
@@ -434,7 +735,8 @@ export function buildRadarModel(snapshot: Snapshot): {
     watchlist_count: finalBoard.filter((r) => r.on_watchlist).length,
     discovery_count: finalBoard.filter((r) => !r.on_watchlist).length,
     global_median_mcap_tvl: globalMedian,
-    fdv_expansion: FDV_EXPANSION,
+    size_curve: sizeCurve,
+    validation,
     benchmarks: benchmarksObj,
     rows: compactRows,
     live_comps,

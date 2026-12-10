@@ -48,12 +48,14 @@ mkdirSync(outDir, { recursive: true });
 const boardJson = JSON.stringify(
   {
     as_of: snapshot.as_of,
-    formula: 'tvl_usd * category_multiple * growth_factor[-50%,+100%] * maturity_factor(age_days)',
+    formula: 'expected_value_usd = tvl_usd * fitted_size_curve_multiple(log mcap on log tvl) * growth_factor[-50%,+100%] * maturity_factor(age_days) * P(launch, logistic regression on snapshot)',
     rows: board.map((r) => ({
       slug: r.slug,
       name: r.name,
       rank: r.rank,
       implied_value_usd: r.implied_value_usd,
+      launch_odds: r.launch_odds,
+      base_implied_value_usd: r.base_implied_value_usd,
       farm_steps: r.farm_steps,
       category: r.category,
       chains: r.chains,

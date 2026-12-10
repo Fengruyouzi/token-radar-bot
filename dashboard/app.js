@@ -119,15 +119,16 @@
             '</div>' +
             '<button class="close-btn" id="close-detail">Close</button>' +
           '</div>' +
-          '<div class="section-title">4-Factor Implied Valuation Breakdown</div>' +
+          '<div class="section-title">Expected-Value Breakdown — Base Implied × P(launch)</div>' +
           '<div class="math-grid">' +
             '<div class="math-box"><div class="k">TVL</div><div class="v num">' + fmtUsd(row.t) + '</div></div>' +
-            '<div class="math-box"><div class="k">Peer Multiple</div><div class="v num">' + row.m.toFixed(3) + 'x</div></div>' +
+            '<div class="math-box"><div class="k">Fitted Multiple</div><div class="v num">' + row.m.toFixed(3) + 'x</div></div>' +
             '<div class="math-box"><div class="k">Growth [' + row.cg.toFixed(1) + '%]</div><div class="v num">' + row.gf.toFixed(3) + 'x</div></div>' +
             '<div class="math-box"><div class="k">Maturity [' + row.ad + 'd]</div><div class="v num">' + row.mf.toFixed(3) + 'x</div></div>' +
+            '<div class="math-box"><div class="k">P(launch) — fitted</div><div class="v num">' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</div></div>' +
           '</div>' +
           '<div class="formula-bar" style="margin-top:10px;">' +
-            '<span>Implied Launch Value (verified: ' + fmtUsd(checkVal.implied) + ')</span>' +
+            '<span>Expected Launch Value = base ' + fmtUsd(checkVal.implied) + ' × P(launch) ' + (row.o !== undefined ? row.o.toFixed(2) : '—') + ' (base verified: ' + fmtUsd(checkVal.implied) + ')</span>' +
             '<strong class="num" style="font-size:16px;color:var(--sky);">' + fmtUsd(row.iv) + '</strong>' +
           '</div>' +
           '<div class="section-title">Actionable Farm Playbook (Est. $' + plan.estCostUsd + ' Gas · ' + plan.estHoldDays + 'd Hold)</div>' +
@@ -142,6 +143,11 @@
   function render() {
     var filtered = getFilteredRows();
     var totalImplied = data.rows.reduce(function (s, r) { return s + r.iv; }, 0);
+    var validationLine = data.validation
+      ? 'Held-out validation (2 seeds, 80/20, n=' + data.validation.nTest + '/split): launch-odds AUC ' + data.validation.oddsAuc.toFixed(2) + ' · Brier ' + data.validation.oddsBrier.toFixed(3) + ' · size-curve slope ' + (data.size_curve ? data.size_curve.slope.toFixed(3) : '—')
+      : '';
+    var formulaText = 'Expected = TVL × FittedSizeCurve(log mcap on log TVL) × Growth[-50%,+100%] × Maturity(days) × P(launch)';
+    if (data.size_curve) formulaText += ' · size curve slope ' + data.size_curve.slope.toFixed(3) + ', intercept ' + data.size_curve.intercept.toFixed(2);
     var detailRow = state.detailSlug ? data.rows.find(function (r) { return r.s === state.detailSlug; }) : null;
 
     var th = function (key, label, right) {
@@ -176,7 +182,8 @@
         th('m', 'Mult', true) +
         th('g', '7d', true) +
         th('ad', 'Age', true) +
-        th('iv', 'Implied Value', true) +
+        th('o', 'P(launch)', true) +
+        th('iv', 'Expected Value', true) +
         '</tr></thead><tbody>' +
         filtered.slice(0, 120).map(function (r) {
           var gCls = r.g === null ? '' : r.g >= 0 ? 'pos' : 'neg';
@@ -191,6 +198,7 @@
             '<td class="r num">' + r.m.toFixed(2) + 'x</td>' +
             '<td class="r num ' + gCls + '">' + fmtPct(r.g) + '</td>' +
             '<td class="r num">' + (r.ae ? '~' : '') + r.ad + 'd</td>' +
+            '<td class="r num">' + (r.o !== undefined ? r.o.toFixed(2) : '—') + '</td>' +
             '<td class="r num" style="font-weight:700;color:var(--sky);"><span class="val-wrap"><span class="val-bar"><span class="val-fill" style="width:' + pctBar + '%"></span></span>' + fmtUsd(r.iv) + '</span></td>' +
           '</tr>';
         }).join('') +
@@ -214,12 +222,13 @@
           '<div class="kpi"><div class="kpi-label">Pre-Token Ranked</div><div class="kpi-val num">' + data.rows.length + '</div><div class="kpi-sub">Excluded CEX, Bridge, Liquid Staking</div></div>' +
           '<div class="kpi"><div class="kpi-label">Watchlist Coverage</div><div class="kpi-val num" style="color:var(--amber);">' + data.watchlist_count + ' / 40</div><div class="kpi-sub">100% floor >= $50M covered</div></div>' +
           '<div class="kpi"><div class="kpi-label">Early Discovery</div><div class="kpi-val num" style="color:var(--emerald);">' + data.discovery_count + '</div><div class="kpi-sub">Pre-token radar alpha</div></div>' +
-          '<div class="kpi"><div class="kpi-label">Total Implied Value</div><div class="kpi-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="kpi-sub">Aggregate modeled launch FDV</div></div>' +
+          '<div class="kpi"><div class="kpi-label">Total Expected Value</div><div class="kpi-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="kpi-sub">Aggregate modeled launch FDV × P(launch)</div></div>' +
         '</div>' +
         '<div class="formula-bar">' +
-          '<code>Implied = TVL × CategoryMultiple × Growth[-50%,+100%] × Maturity(days)</code>' +
+          '<code>' + formulaText + '</code>' +
           '<span>Showing <strong>' + (state.tier === 'live' ? data.live_comps.length : filtered.length) + '</strong> rows · Click any row for math &amp; farm plan</span>' +
         '</div>' +
+        (validationLine ? '<div class="formula-bar" style="margin-top:8px;"><code>' + validationLine + '</code><span>Fitted on this snapshot only — no hardcoded multiples</span></div>' : '') +
         '<div class="controls">' +
           '<div class="tabs">' +
             '<button class="tab ' + (state.tier === 'all' ? 'active' : '') + '" data-tier="all">All Pre-Token (' + data.rows.length + ')</button>' +
