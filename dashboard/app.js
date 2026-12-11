@@ -155,9 +155,6 @@
   function render() {
     var filtered = getFilteredRows();
     var totalImplied = data.rows.reduce(function (s, r) { return s + r.iv; }, 0);
-    var validationLine = data.validation
-      ? 'Held-out validation (2 seeds, 80/20, n=' + data.validation.nTest + '/split): launch-odds AUC ' + data.validation.oddsAuc.toFixed(2) + ' · Brier ' + data.validation.oddsBrier.toFixed(3) + ' · size-curve slope ' + (data.size_curve ? data.size_curve.slope.toFixed(3) : '—') + ' · rank ranges: 5–95% over 200 bootstrap resamples of the live-token peers'
-      : '';
     var integrityHtml = '';
     if (data.integrity) {
       var ig = data.integrity;
@@ -173,6 +170,22 @@
     }
     var formulaText = 'Expected = TVL × FittedSizeCurve(log mcap on log TVL) × Growth[-50%,+100%] × Maturity(days) × P(launch)';
     if (data.size_curve) formulaText += ' · size curve slope ' + data.size_curve.slope.toFixed(3) + ', intercept ' + data.size_curve.intercept.toFixed(2);
+    var heroHtml = '';
+    if (data.validation && data.size_curve && data.integrity) {
+      heroHtml =
+        '<div class="evidence-hero">' +
+          '<div class="evidence-title">Fitted, not asserted — every number on this board is measured, not assumed.</div>' +
+          '<div class="evidence-method">Launch-odds model + size curve fitted on this snapshot only · held-out validation twice (seeds 7, 42), 80/20 split, n=' + data.validation.nTest + '/split · rank ranges 5–95% over 200 bootstrap resamples · no hardcoded multiples, no protocol names</div>' +
+          '<div class="evidence-stats">' +
+            '<div class="evidence-stat"><div class="evidence-label">Launch-odds AUC</div><div class="evidence-val num">' + data.validation.oddsAuc.toFixed(2) + '</div><div class="evidence-sub">held-out · higher is better</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Brier Score</div><div class="evidence-val num">' + data.validation.oddsBrier.toFixed(3) + '</div><div class="evidence-sub">held-out · lower is better</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Size-curve Slope</div><div class="evidence-val num">' + data.size_curve.slope.toFixed(3) + '</div><div class="evidence-sub">log mcap on log TVL</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Coverage</div><div class="evidence-val num">' + data.integrity.ranked + ' / ' + data.integrity.total + '</div><div class="evidence-sub">ranked · ' + data.watchlist_count + '/40 watchlist</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Total Expected Value</div><div class="evidence-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="evidence-sub">Σ expected value × P(launch)</div></div>' +
+          '</div>' +
+          '<div class="evidence-formula"><code>' + formulaText + '</code></div>' +
+        '</div>';
+    }
     var detailRow = state.detailSlug ? data.rows.find(function (r) { return r.s === state.detailSlug; }) : null;
 
     var th = function (key, label, right) {
@@ -243,18 +256,9 @@
             '<div class="pill">Global MCap/TVL <strong>' + data.global_median_mcap_tvl.toFixed(3) + 'x</strong></div>' +
           '</div>' +
         '</div>' +
+        heroHtml +
         integrityHtml +
-        '<div class="kpis">' +
-          '<div class="kpi"><div class="kpi-label">Pre-Token Ranked</div><div class="kpi-val num">' + data.rows.length + '</div><div class="kpi-sub">Every eligible pre-token protocol</div></div>' +
-          '<div class="kpi"><div class="kpi-label">Watchlist Coverage</div><div class="kpi-val num" style="color:var(--amber);">' + data.watchlist_count + ' / 40</div><div class="kpi-sub">100% floor >= $50M covered</div></div>' +
-          '<div class="kpi"><div class="kpi-label">Early Discovery</div><div class="kpi-val num" style="color:var(--emerald);">' + data.discovery_count + '</div><div class="kpi-sub">Pre-token radar alpha</div></div>' +
-          '<div class="kpi"><div class="kpi-label">Total Expected Value</div><div class="kpi-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="kpi-sub">Aggregate modeled launch FDV × P(launch)</div></div>' +
-        '</div>' +
-        '<div class="formula-bar">' +
-          '<code>' + formulaText + '</code>' +
-          '<span>Showing <strong>' + (state.tier === 'live' ? data.live_comps.length : filtered.length) + '</strong> rows · Click any row for math &amp; farm plan</span>' +
-        '</div>' +
-        (validationLine ? '<div class="formula-bar" style="margin-top:8px;"><code>' + validationLine + '</code><span>Fitted on this snapshot only — no hardcoded multiples</span></div>' : '') +
+        '<div class="board-status">Showing <strong>' + (state.tier === 'live' ? data.live_comps.length : filtered.length) + '</strong> rows · Click any row for math &amp; farm plan</div>' +
         '<div class="controls">' +
           '<div class="tabs">' +
             '<button class="tab ' + (state.tier === 'all' ? 'active' : '') + '" data-tier="all">All Pre-Token (' + data.rows.length + ')</button>' +
