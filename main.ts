@@ -61,6 +61,8 @@ const boardJson = JSON.stringify(
       farm_steps: r.farm_steps,
       farm_net_per_hour_usd: r.farm_net_per_hour_usd,
       farm_hurdle_per_hour_usd: r.farm_hurdle_per_hour_usd,
+      farm_wallet_expected_usd: r.farm_wallet_expected_usd,
+      farm_opportunity_cost_usd: r.farm_opportunity_cost_usd,
       farm_verdict: r.farm_verdict,
       est_capital_usd: r.est_capital_usd,
       est_hours: r.est_hours,

@@ -199,7 +199,7 @@ input[type="search"] { width: 210px; }
 }
 table { width: 100%; border-collapse: collapse; }
 th, td {
-  padding: 9px 11px;
+  padding: 8px 7px;
   border-bottom: 1px solid var(--border);
   text-align: left;
   white-space: nowrap;
@@ -283,7 +283,7 @@ tbody tr.selected { background: rgba(56, 189, 248, 0.12); }
 }
 .math-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 8px;
 }
 .math-box {
@@ -326,6 +326,6 @@ tbody tr.selected { background: rgba(56, 189, 248, 0.12); }
   font-size: 12px;
 }
 .val-wrap { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
-.val-bar { width: 56px; height: 5px; background: #1e293b; border-radius: 3px; overflow: hidden; display: inline-block; }
+.val-bar { width: 40px; height: 8px; background: #334155; border-radius: 3px; overflow: hidden; display: inline-block; }
 .val-fill { height: 100%; background: linear-gradient(90deg, var(--emerald), var(--sky)); border-radius: 3px; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }

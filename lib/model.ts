@@ -290,7 +290,8 @@ export function buildFarmSteps(
   const holdDays = breakdown.age_days > 365 ? 30 : breakdown.clamped_change_7d > 10 ? 45 : 60;
   const txCount = gas.cadence === 'weekly' ? Math.max(4, Math.round(holdDays / 7) + 2) : Math.max(3, Math.round(holdDays / 14) + 2);
   const estGasTotal = Math.max(2, Math.round(txCount * gas.gasUsd));
-  const chainList = p.chains.length > 1 ? `${gas.chain} (or ${p.chains[1]})` : gas.chain;
+  const altChain = p.chains.find((c) => c !== gas.chain);
+  const chainList = altChain ? `${gas.chain} (or ${altChain})` : gas.chain;
 
   let coreAction = `Deposit $${capital.toLocaleString('en-US')} into ${p.name}'s primary ${cat} pool on ${chainList} to start accruing protocol points.`;
   let secondaryAction = `Execute ${txCount} organic ${cat.toLowerCase()} interactions across ${holdDays} days (15 mins/week) to avoid single-tx sybil filters.`;
@@ -596,25 +597,49 @@ export const RISK_FREE_RATE = 0.04;
 export const BOOTSTRAP_REPLICATES = 200;
 export const BOOTSTRAP_SEED = 20261211;
 
+// Transparent retail-farming assumptions (shown wherever the verdict appears):
+// 10% of implied token value allocated to community/points airdrop across a
+// 180d season — the optimistic end of the 2%-10% sensitivity range. At 5%
+// every one of the 201 rows falls below the risk-free hurdle, so the verdict
+// cannot differentiate; at 10% the small-TVL, high-odds rows clear it.
+export const AIRDROP_POOL_SHARE = 0.10;
+export const SEASON_DAYS = 180;
+
 export function farmHours(holdDays: number): number {
   return Math.round((holdDays / 7) * 12 + 25) / 60;
 }
 
 export function farmEconomics(
-  expectedValueUsd: number,
+  expectedProtocolValueUsd: number,
+  tvlUsd: number,
   estCostUsd: number,
   capitalUsd: number,
   holdDays: number
 ): {
   hours: number;
+  walletExpectedUsd: number;
+  opportunityCostUsd: number;
   netPerHourUsd: number;
   hurdlePerHourUsd: number;
   aboveRiskFree: boolean;
 } {
   const hours = farmHours(holdDays);
-  const netPerHourUsd = Math.round((expectedValueUsd - estCostUsd) / hours);
-  const hurdlePerHourUsd = Math.round(((capitalUsd * RISK_FREE_RATE) / 8760) * 1e4) / 1e4;
-  return { hours, netPerHourUsd, hurdlePerHourUsd, aboveRiskFree: netPerHourUsd > hurdlePerHourUsd };
+  const safeTvl = Math.max(capitalUsd, tvlUsd);
+  const seasonShare = Math.min(1, holdDays / SEASON_DAYS);
+  const walletExpectedUsd =
+    Math.round(expectedProtocolValueUsd * AIRDROP_POOL_SHARE * (capitalUsd / safeTvl) * seasonShare * 100) / 100;
+  const opportunityCostUsd =
+    Math.round(capitalUsd * RISK_FREE_RATE * (holdDays / 365) * 100) / 100;
+  const netPerHourUsd = Math.round(((walletExpectedUsd - estCostUsd) / hours) * 100) / 100;
+  const hurdlePerHourUsd = Math.round((opportunityCostUsd / hours) * 100) / 100;
+  return {
+    hours,
+    walletExpectedUsd,
+    opportunityCostUsd,
+    netPerHourUsd,
+    hurdlePerHourUsd,
+    aboveRiskFree: netPerHourUsd > hurdlePerHourUsd,
+  };
 }
 
 export function computeIntegrity(snapshot: Snapshot, rankedSlugs: Set<string>): IntegrityCounts {
@@ -769,7 +794,7 @@ export function buildRadarModel(snapshot: Snapshot): {
     // with rank (the board validity rule): implied = base x P(launch).
     const implied_value_usd = Math.max(1, Math.round(baseImplied * launchOdds));
     const { steps, estCostUsd, estHoldDays, capitalUsd, estHours } = buildFarmSteps(p, breakdown);
-    const econ = farmEconomics(implied_value_usd, estCostUsd, capitalUsd, estHoldDays);
+    const econ = farmEconomics(implied_value_usd, p.tvl_usd, estCostUsd, capitalUsd, estHoldDays);
     const onWatchlist = watchlistSet.has(p.slug);
 
     return {
@@ -784,6 +809,8 @@ export function buildRadarModel(snapshot: Snapshot): {
       farm_steps: steps,
       farm_net_per_hour_usd: econ.netPerHourUsd,
       farm_hurdle_per_hour_usd: econ.hurdlePerHourUsd,
+      farm_wallet_expected_usd: econ.walletExpectedUsd,
+      farm_opportunity_cost_usd: econ.opportunityCostUsd,
       farm_verdict: econ.aboveRiskFree ? ('above-risk-free' as const) : ('below-risk-free' as const),
       category: cat,
       chains: p.chains,

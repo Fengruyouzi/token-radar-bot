@@ -38,7 +38,8 @@
     var holdDays = row.ad > 365 ? 30 : row.cg > 10 ? 45 : 60;
     var txCount = gas.cadence === 'weekly' ? Math.max(4, Math.round(holdDays / 7) + 2) : Math.max(3, Math.round(holdDays / 14) + 2);
     var estGasTotal = Math.max(2, Math.round(txCount * gas.gasUsd));
-    var chainList = (row.ch && row.ch.length > 1) ? (gas.chain + ' (or ' + row.ch[1] + ')') : gas.chain;
+    var altChain = (row.ch || []).find(function (c) { return c !== gas.chain; });
+    var chainList = altChain ? (gas.chain + ' (or ' + altChain + ')') : gas.chain;
 
     var core = 'Deposit $' + capital.toLocaleString('en-US') + ' into ' + row.n + "'s primary " + cat + ' pool on ' + chainList + ' to start accruing protocol points.';
     var secondary = 'Execute ' + txCount + ' organic ' + cat.toLowerCase() + ' interactions across ' + holdDays + ' days (15 mins/week) to avoid single-tx sybil filters.';
@@ -65,12 +66,18 @@
       : ('7d TVL change is ' + row.cg.toFixed(1) + '%; set a weekly 5-min alert to exit if protocol TVL drops >25% or smart-contract risk spikes.');
 
     // Farm economics (same arithmetic as lib/model.ts farmEconomics):
-    // net $/active-hour = (expected value - gas) / active hours; the
-    // risk-free hurdle is the same capital parked at 4.0% p.a. (T-bill
-    // assumption), per hour. row.nh / row.hr carry the same numbers.
+    // a retail wallet's expected airdrop = protocol expected value x 10%
+    // pool share x (capital / TVL) x season share (holdDays / 180d);
+    // the risk-free hurdle is the same capital parked at 4.0% p.a.
+    // (T-bill assumption) over the whole lockup, per active hour.
+    // row.nh / row.hr carry the same numbers.
     var hours = Math.round((holdDays / 7) * 12 + 25) / 60;
-    var netPerHour = Math.round((row.iv - estGasTotal) / hours);
-    var hurdlePerHour = Math.round(((capital * 0.04) / 8760) * 1e4) / 1e4;
+    var safeTvl = Math.max(capital, row.t || 1);
+    var seasonShare = Math.min(1, holdDays / 180);
+    var walletExpected = Math.round(row.iv * 0.10 * (capital / safeTvl) * seasonShare * 100) / 100;
+    var oppCost = Math.round(capital * 0.04 * (holdDays / 365) * 100) / 100;
+    var netPerHour = Math.round(((walletExpected - estGasTotal) / hours) * 100) / 100;
+    var hurdlePerHour = Math.round((oppCost / hours) * 100) / 100;
 
     return {
       estCostUsd: estGasTotal,
@@ -78,6 +85,8 @@
       capitalUsd: capital,
       chain: gas.chain,
       estHours: hours,
+      walletExpectedUsd: walletExpected,
+      opportunityCostUsd: oppCost,
       netPerHourUsd: netPerHour,
       hurdlePerHourUsd: hurdlePerHour,
       aboveRiskFree: netPerHour > hurdlePerHour,

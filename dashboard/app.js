@@ -56,9 +56,10 @@
   }
 
   function fmtHr(n) {
-    if (n >= 1000) return '$' + Math.round(n).toLocaleString('en-US');
-    if (n >= 1) return '$' + n.toFixed(2);
-    return '$' + n.toFixed(4);
+    var sign = n < 0 ? '-' : '';
+    var a = Math.abs(n);
+    if (a >= 1000) return sign + '$' + Math.round(a).toLocaleString('en-US');
+    return sign + '$' + a.toFixed(2);
   }
 
   function esc(s) {
@@ -134,16 +135,16 @@
             '<div class="math-box"><div class="k">P(launch) — fitted</div><div class="v num">' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</div></div>' +
           '</div>' +
           '<div class="formula-bar" style="margin-top:10px;">' +
-            '<span>Expected Launch Value = base ' + fmtUsd(checkVal.implied) + ' × P(launch) ' + (row.o !== undefined ? row.o.toFixed(2) : '—') + ' (base verified: ' + fmtUsd(checkVal.implied) + ')</span>' +
+            '<span>Expected Launch Value = base ' + fmtUsd(checkVal.implied) + ' × P(launch) ' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</span>' +
             '<strong class="num" style="font-size:16px;color:var(--sky);">' + fmtUsd(row.iv) + '</strong>' +
           '</div>' +
           '<div class="section-title">Actionable Farm Playbook (Est. $' + plan.estCostUsd + ' Gas · ' + plan.estHoldDays + 'd Hold)</div>' +
           '<ul class="step-list">' + stepsHtml + '</ul>' +
           '<div class="section-title">Farm Economics — Net per Hour vs Risk-Free Hurdle</div>' +
           '<div class="verdict-box ' + (plan.aboveRiskFree ? 'v-above' : 'v-below') + '">' +
-            '<div>Net <strong class="num">' + fmtHr(plan.netPerHourUsd) + '/hr</strong> of active farming — expected value minus gas, over ~' + plan.estHours.toFixed(1) + ' hrs on $' + plan.capitalUsd.toLocaleString('en-US') + ' capital</div>' +
-            '<div>Risk-free hurdle <strong class="num">' + fmtHr(plan.hurdlePerHourUsd) + '/hr</strong> — the same capital parked at 4.0% p.a. (T-bill assumption)</div>' +
-            '<div><strong>' + (plan.aboveRiskFree ? 'Above' : 'Below') + ' the risk-free hurdle</strong> · expected value is the model’s claim, not a promised payout</div>' +
+            '<div>Est. wallet airdrop <strong class="num">$' + plan.walletExpectedUsd.toFixed(2) + '</strong> on $' + plan.capitalUsd.toLocaleString('en-US') + ' capital (10% pool · ' + plan.estHoldDays + 'd/180d season; 5%–20% range: $' + (plan.walletExpectedUsd * 0.5).toFixed(2) + '–$' + (plan.walletExpectedUsd * 2).toFixed(2) + ')</div>' +
+            '<div>Net <strong class="num">' + fmtHr(plan.netPerHourUsd) + '/hr</strong> over ~' + plan.estHours.toFixed(1) + ' active hrs (after $' + plan.estCostUsd + ' gas) vs risk-free hurdle <strong class="num">' + fmtHr(plan.hurdlePerHourUsd) + '/hr</strong> ($' + plan.opportunityCostUsd.toFixed(2) + ' T-bill opportunity cost over ' + plan.estHoldDays + 'd lock at 4.0% p.a.)</div>' +
+            '<div><strong>' + (plan.aboveRiskFree ? 'Above' : 'Below') + ' the risk-free hurdle</strong> · ' + (plan.aboveRiskFree ? 'favorable capital-to-TVL ratio under 5% airdrop assumption' : 'heavy TVL dilution for retail capital; farm only alongside organic yield') + '</div>' +
           '</div>' +
           '<div class="section-title">Live-Token Category Comps (' + esc(row.c) + ' · ' + bench.n + ' peers)</div>' +
           peersHtml +
@@ -181,7 +182,7 @@
             '<div class="evidence-stat"><div class="evidence-label">Brier Score</div><div class="evidence-val num">' + data.validation.oddsBrier.toFixed(3) + '</div><div class="evidence-sub">held-out · lower is better</div></div>' +
             '<div class="evidence-stat"><div class="evidence-label">Size-curve Slope</div><div class="evidence-val num">' + data.size_curve.slope.toFixed(3) + '</div><div class="evidence-sub">log mcap on log TVL</div></div>' +
             '<div class="evidence-stat"><div class="evidence-label">Coverage</div><div class="evidence-val num">' + data.integrity.ranked + ' / ' + data.integrity.total + '</div><div class="evidence-sub">ranked · ' + data.watchlist_count + '/40 watchlist</div></div>' +
-            '<div class="evidence-stat"><div class="evidence-label">Total Expected Value</div><div class="evidence-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="evidence-sub">Σ expected value × P(launch)</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Total Expected Value</div><div class="evidence-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="evidence-sub">Σ expected value (P(launch) applied)</div></div>' +
           '</div>' +
           '<div class="evidence-formula"><code>' + formulaText + '</code></div>' +
         '</div>';
@@ -222,6 +223,8 @@
         th('ad', 'Age', true) +
         th('o', 'P(launch)', true) +
         th('iv', 'Expected Value', true) +
+        th('nh', 'Farm $/hr', true) +
+        '<th>Verdict</th>' +
         '</tr></thead><tbody>' +
         filtered.slice(0, 250).map(function (r) {
           var gCls = r.g === null ? '' : r.g >= 0 ? 'pos' : 'neg';
@@ -231,13 +234,15 @@
             '<td><div class="proto-name">' + esc(r.n) + '</div><div class="proto-slug">' + esc(r.s) + '</div></td>' +
             '<td><span class="badge ' + (r.w ? 'b-wl' : 'b-disc') + '">' + (r.w ? 'Watchlist' : 'Discovery') + '</span></td>' +
             '<td><span class="badge b-cat">' + esc(r.c) + '</span></td>' +
-            '<td class="proto-slug">' + esc((r.ch || []).slice(0, 2).join(', ')) + (r.ch.length > 2 ? ' +' + (r.ch.length - 2) : '') + '</td>' +
+            '<td class="proto-slug">' + esc((r.ch || []).slice(0, 1).join(', ')) + (r.ch.length > 1 ? ' +' + (r.ch.length - 1) : '') + '</td>' +
             '<td class="r num">' + fmtUsd(r.t) + '</td>' +
             '<td class="r num">' + r.m.toFixed(2) + 'x</td>' +
             '<td class="r num ' + gCls + '">' + fmtPct(r.g) + '</td>' +
             '<td class="r num">' + (r.ae ? '~' : '') + r.ad + 'd</td>' +
             '<td class="r num">' + (r.o !== undefined ? r.o.toFixed(2) : '—') + '</td>' +
             '<td class="r num" style="font-weight:700;color:var(--sky);"><span class="val-wrap"><span class="val-bar"><span class="val-fill" style="width:' + pctBar + '%"></span></span>' + fmtUsd(r.iv) + '</span></td>' +
+          '<td class="r num">' + fmtHr(r.nh) + '</td>' +
+          '<td><span class="badge ' + (r.nh > r.hr ? 'b-disc' : 'b-wl') + '">' + (r.nh > r.hr ? 'Above' : 'Below') + '</span></td>' +
           '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -305,7 +310,11 @@
       });
     });
     var sb = document.getElementById('search-box');
-    if (sb) sb.addEventListener('input', function () { state.search = sb.value; syncHash(); render(); });
+    if (sb) sb.addEventListener('input', function () {
+      state.search = sb.value; syncHash(); render();
+      var sb2 = document.getElementById('search-box');
+      if (sb2) { sb2.focus(); sb2.setSelectionRange(sb2.value.length, sb2.value.length); }
+    });
     var cs = document.getElementById('cat-sel');
     if (cs) cs.addEventListener('change', function () { state.category = cs.value; syncHash(); render(); });
     var chs = document.getElementById('chain-sel');
