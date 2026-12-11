@@ -41,10 +41,15 @@ export interface BoardRow {
   slug: string;
   name: string;
   rank: number;
+  rank_lo: number; // 5th pct of bootstrap rank (resampled live-token peers)
+  rank_hi: number; // 95th pct of bootstrap rank
   implied_value_usd: number;
   launch_odds: number;
   base_implied_value_usd: number;
   farm_steps: string[];
+  farm_net_per_hour_usd: number; // (expected value - gas cost) / active hours
+  farm_hurdle_per_hour_usd: number; // same capital at RISK_FREE_RATE, per hour
+  farm_verdict: 'above-risk-free' | 'below-risk-free';
   category: string;
   chains: string[];
   tvl_usd: number;
@@ -54,6 +59,8 @@ export interface BoardRow {
   tier: 'watchlist' | 'discovery';
   est_cost_usd: number;
   est_hold_days: number;
+  est_capital_usd: number;
+  est_hours: number;
   breakdown: ValuationBreakdown;
 }
 
@@ -65,17 +72,19 @@ export interface CompactRadarRow {
   ch: string[]; // chains
   t: number;   // tvl_usd
   g: number | null; // change_7d
-  l: string | null; // listed_at
   w: 0 | 1;    // on_watchlist
   iv: number;  // implied_value_usd = expected value (base implied x P(launch))
   o: number;   // launch_odds P(launch), fitted logistic regression
-  bi: number;  // base_implied_value_usd before P(launch)
   m: number;   // category_multiple
   cg: number;  // clamped_change_7d
   gf: number;  // growth_factor
   ad: number;  // age_days
   ae: 0 | 1;   // age_estimated
   mf: number;  // maturity_factor
+  rl: number;  // bootstrap rank 5th pct
+  rh: number;  // bootstrap rank 95th pct
+  nh: number;  // farm net $/hour (expected value - gas) / active hours
+  hr: number;  // risk-free hurdle $/hour on the same capital
 }
 
 export interface LiveTokenComp {
@@ -88,6 +97,15 @@ export interface LiveTokenComp {
   ratio: number;
 }
 
+export interface IntegrityCounts {
+  total: number; // protocols in the snapshot
+  launched: number; // record a token (gecko_id or symbol)
+  pre_token: number; // record no token
+  excluded_by_category: Record<string, number>; // pre-token, non-watchlist, by excluded category
+  excluded_by_name: number; // pre-token, non-watchlist, failed the name rule only
+  ranked: number; // rows on the board
+}
+
 export interface RadarPayload {
   as_of: string;
   floor_usd: number;
@@ -97,6 +115,7 @@ export interface RadarPayload {
   global_median_mcap_tvl: number;
   size_curve: SizeCurve;
   validation: ValidationMetrics;
+  integrity: IntegrityCounts;
   benchmarks: Record<string, { n: number; med: number; mult: number; peers: Array<{ s: string; n: string; r: number }> }>;
   rows: CompactRadarRow[];
   live_comps: LiveTokenComp[];
@@ -264,7 +283,7 @@ function capitalTierFor(tvlUsd: number, gasUsd: number): number {
 export function buildFarmSteps(
   p: SnapshotProtocol,
   breakdown: ValuationBreakdown
-): { steps: string[]; estCostUsd: number; estHoldDays: number } {
+): { steps: string[]; estCostUsd: number; estHoldDays: number; capitalUsd: number; estHours: number } {
   const cat = p.category ?? 'DeFi';
   const gas = gasProfileFor(p.chains);
   const capital = capitalTierFor(p.tvl_usd, gas.gasUsd);
@@ -303,10 +322,10 @@ export function buildFarmSteps(
     coreAction,
     secondaryAction,
     `Risk & Momentum Guard: ${momentumNote}`,
-    `Snapshot & Claim Readiness: Maintain position >=${holdDays} days (total time ~${Math.round((holdDays / 7) * 12 + 25)} mins, est. total fees ~$${estGasTotal}); verify wallet eligibility before TGE.`,
+    `Snapshot & Claim Readiness: Maintain position >=${holdDays} days (total time ~${Math.round(farmHours(holdDays) * 60)} mins, est. total fees ~$${estGasTotal}); verify wallet eligibility before TGE.`,
   ];
 
-  return { steps, estCostUsd: estGasTotal, estHoldDays: holdDays };
+  return { steps, estCostUsd: estGasTotal, estHoldDays: holdDays, capitalUsd: capital, estHours: farmHours(holdDays) };
 }
 
 // ---- v2: fitted launch-odds + size curve + held-out validation ----
@@ -569,6 +588,127 @@ export function heldOutValidation(protocols: SnapshotProtocol[], asOf: string): 
   };
 }
 
+// ---- v3 (P1): full coverage, integrity strip, bootstrap rank ranges, farm verdict ----
+
+// Risk-free hurdle: an assumption, not a fitted value — US T-bills ~4.0% p.a.
+// at the snapshot date. Shown as an assumption wherever the verdict appears.
+export const RISK_FREE_RATE = 0.04;
+export const BOOTSTRAP_REPLICATES = 200;
+export const BOOTSTRAP_SEED = 20261211;
+
+export function farmHours(holdDays: number): number {
+  return Math.round((holdDays / 7) * 12 + 25) / 60;
+}
+
+export function farmEconomics(
+  expectedValueUsd: number,
+  estCostUsd: number,
+  capitalUsd: number,
+  holdDays: number
+): {
+  hours: number;
+  netPerHourUsd: number;
+  hurdlePerHourUsd: number;
+  aboveRiskFree: boolean;
+} {
+  const hours = farmHours(holdDays);
+  const netPerHourUsd = Math.round((expectedValueUsd - estCostUsd) / hours);
+  const hurdlePerHourUsd = Math.round(((capitalUsd * RISK_FREE_RATE) / 8760) * 1e4) / 1e4;
+  return { hours, netPerHourUsd, hurdlePerHourUsd, aboveRiskFree: netPerHourUsd > hurdlePerHourUsd };
+}
+
+export function computeIntegrity(snapshot: Snapshot, rankedSlugs: Set<string>): IntegrityCounts {
+  const watchlistSet = new Set(snapshot.watchlist);
+  const excluded_by_category: Record<string, number> = {};
+  let launched = 0;
+  let pre_token = 0;
+  let excluded_by_name = 0;
+  for (const p of snapshot.protocols) {
+    if (!isPreToken(p)) {
+      launched++;
+      continue;
+    }
+    pre_token++;
+    if (watchlistSet.has(p.slug)) continue; // ranked via the watchlist bypass
+    const cat = p.category ?? 'Uncategorized';
+    if (EXCLUDED_CATEGORIES.has(cat)) {
+      excluded_by_category[cat] = (excluded_by_category[cat] ?? 0) + 1;
+    } else if (!passesNonIssuingFilter(p)) {
+      excluded_by_name++;
+    }
+  }
+  return {
+    total: snapshot.protocols.length,
+    launched,
+    pre_token,
+    excluded_by_category,
+    excluded_by_name,
+    ranked: rankedSlugs.size,
+  };
+}
+
+export function bootstrapRankRanges(
+  scored: Array<{
+    slug: string;
+    tvl_usd: number;
+    launch_odds: number;
+    breakdown: ValuationBreakdown;
+  }>,
+  sizePeers: Array<{ tvl: number; mcap: number }>
+): Map<string, { lo: number; hi: number }> {
+  // Resample the live-token peer sample that sets the size curve, refit,
+  // re-value and re-rank. The 5th/95th pct of each protocol's rank across
+  // replicates is its rank range. P(launch) is held at the full-fit value:
+  // the interval reflects size-curve (peer sampling) uncertainty only.
+  const rnd = mulberry32(BOOTSTRAP_SEED);
+  const ranksBySlug = new Map<string, number[]>();
+  for (const row of scored) ranksBySlug.set(row.slug, []);
+  const n = sizePeers.length;
+  for (let b = 0; b < BOOTSTRAP_REPLICATES; b++) {
+    const resampled: Array<{ tvl: number; mcap: number }> = [];
+    for (let i = 0; i < n; i++) resampled.push(sizePeers[Math.floor(rnd() * n)]!);
+    const curve = fitSizeCurve(resampled);
+    const valued = scored.map((row) => {
+      const multiple = round4(
+        clamp(
+          Math.exp(curve.intercept + curve.slope * Math.log(Math.max(1, row.tvl_usd))) /
+            Math.max(1, row.tvl_usd),
+          0.25,
+          1.6
+        )
+      );
+      // Same arithmetic as computeImpliedValue, reusing this row's fitted
+      // growth/maturity factors so only the size curve moves per replicate.
+      const base = Math.max(
+        1,
+        Math.min(
+          MAX_IMPLIED_USD,
+          Math.round(
+            Math.max(1, row.tvl_usd) * multiple * row.breakdown.growth_factor * row.breakdown.maturity_factor
+          )
+        )
+      );
+      return { slug: row.slug, tvl_usd: row.tvl_usd, iv: Math.max(1, Math.round(base * row.launch_odds)) };
+    });
+    valued.sort((a, b) => {
+      if (b.iv !== a.iv) return b.iv - a.iv;
+      if (b.tvl_usd !== a.tvl_usd) return b.tvl_usd - a.tvl_usd;
+      return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
+    });
+    valued.forEach((v, idx) => {
+      ranksBySlug.get(v.slug)!.push(idx + 1);
+    });
+  }
+  const out = new Map<string, { lo: number; hi: number }>();
+  const loIdx = Math.floor(0.05 * (BOOTSTRAP_REPLICATES - 1));
+  const hiIdx = Math.floor(0.95 * (BOOTSTRAP_REPLICATES - 1));
+  for (const [slug, ranks] of ranksBySlug) {
+    const sorted = [...ranks].sort((a, b) => a - b);
+    out.set(slug, { lo: sorted[loIdx]!, hi: sorted[hiIdx]! });
+  }
+  return out;
+}
+
 export function buildRadarModel(snapshot: Snapshot): {
   board: BoardRow[];
   payload: RadarPayload;
@@ -628,17 +768,23 @@ export function buildRadarModel(snapshot: Snapshot): {
     // Rank by expected value so implied_value_usd stays non-increasing
     // with rank (the board validity rule): implied = base x P(launch).
     const implied_value_usd = Math.max(1, Math.round(baseImplied * launchOdds));
-    const { steps, estCostUsd, estHoldDays } = buildFarmSteps(p, breakdown);
+    const { steps, estCostUsd, estHoldDays, capitalUsd, estHours } = buildFarmSteps(p, breakdown);
+    const econ = farmEconomics(implied_value_usd, estCostUsd, capitalUsd, estHoldDays);
     const onWatchlist = watchlistSet.has(p.slug);
 
     return {
       slug: p.slug,
       name: p.name,
       rank: 0,
+      rank_lo: 0,
+      rank_hi: 0,
       implied_value_usd,
       launch_odds: launchOdds,
       base_implied_value_usd: baseImplied,
       farm_steps: steps,
+      farm_net_per_hour_usd: econ.netPerHourUsd,
+      farm_hurdle_per_hour_usd: econ.hurdlePerHourUsd,
+      farm_verdict: econ.aboveRiskFree ? ('above-risk-free' as const) : ('below-risk-free' as const),
       category: cat,
       chains: p.chains,
       tvl_usd: p.tvl_usd,
@@ -648,6 +794,8 @@ export function buildRadarModel(snapshot: Snapshot): {
       tier: onWatchlist ? ('watchlist' as const) : ('discovery' as const),
       est_cost_usd: estCostUsd,
       est_hold_days: estHoldDays,
+      est_capital_usd: capitalUsd,
+      est_hours: estHours,
       breakdown,
     };
   });
@@ -658,19 +806,19 @@ export function buildRadarModel(snapshot: Snapshot): {
     return a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0;
   });
 
-  // Keep all watchlist protocols + top 80 discovery protocols (120 rows total) so dashboard/ stays < 65KB
-  let discKept = 0;
-  const finalBoard = scored.filter((r) => {
-    if (r.on_watchlist) return true;
-    if (discKept < 80) {
-      discKept++;
-      return true;
-    }
-    return false;
-  });
+  // v3 (P1): rank every eligible pre-token protocol — no discovery cap.
+  // (v2 kept 40 watchlist + top 80 discovery = 120 rows for the 64KB
+  // dashboard budget; the compact rows below now fit all of them.)
+  const finalBoard = scored;
+
+  // Bootstrap rank ranges: 200 resamples of the live-token peer sample.
+  const rankRanges = bootstrapRankRanges(scored, sizePeers);
 
   finalBoard.forEach((row, idx) => {
     row.rank = idx + 1;
+    const range = rankRanges.get(row.slug)!;
+    row.rank_lo = range.lo;
+    row.rank_hi = range.hi;
   });
 
   const live_comps: LiveTokenComp[] = snapshot.protocols
@@ -712,20 +860,22 @@ export function buildRadarModel(snapshot: Snapshot): {
     s: r.slug,
     n: r.name,
     c: r.category,
-    ch: r.chains.slice(0, 5),
+    ch: r.chains, // full list: the dashboard's gas profile must see the same chains as lib, or farm economics diverge
     t: r.tvl_usd,
     g: r.change_7d,
-    l: r.listed_at,
     w: r.on_watchlist ? 1 : 0,
     iv: r.implied_value_usd,
     o: r.launch_odds,
-    bi: r.base_implied_value_usd,
     m: r.breakdown.category_multiple,
     cg: r.breakdown.clamped_change_7d,
     gf: r.breakdown.growth_factor,
     ad: r.breakdown.age_days,
     ae: r.breakdown.age_estimated ? 1 : 0,
     mf: r.breakdown.maturity_factor,
+    rl: r.rank_lo,
+    rh: r.rank_hi,
+    nh: r.farm_net_per_hour_usd,
+    hr: r.farm_hurdle_per_hour_usd,
   }));
 
   const payload: RadarPayload = {
@@ -737,6 +887,7 @@ export function buildRadarModel(snapshot: Snapshot): {
     global_median_mcap_tvl: globalMedian,
     size_curve: sizeCurve,
     validation,
+    integrity: computeIntegrity(snapshot, new Set(finalBoard.map((r) => r.slug))),
     benchmarks: benchmarksObj,
     rows: compactRows,
     live_comps,

@@ -64,11 +64,23 @@
       ? ('TVL grew ' + row.cg.toFixed(1) + '% over 7d; size in early before epoch dilution, capping total gas/fee budget at $' + estGasTotal + '.')
       : ('7d TVL change is ' + row.cg.toFixed(1) + '%; set a weekly 5-min alert to exit if protocol TVL drops >25% or smart-contract risk spikes.');
 
+    // Farm economics (same arithmetic as lib/model.ts farmEconomics):
+    // net $/active-hour = (expected value - gas) / active hours; the
+    // risk-free hurdle is the same capital parked at 4.0% p.a. (T-bill
+    // assumption), per hour. row.nh / row.hr carry the same numbers.
+    var hours = Math.round((holdDays / 7) * 12 + 25) / 60;
+    var netPerHour = Math.round((row.iv - estGasTotal) / hours);
+    var hurdlePerHour = Math.round(((capital * 0.04) / 8760) * 1e4) / 1e4;
+
     return {
       estCostUsd: estGasTotal,
       estHoldDays: holdDays,
       capitalUsd: capital,
       chain: gas.chain,
+      estHours: hours,
+      netPerHourUsd: netPerHour,
+      hurdlePerHourUsd: hurdlePerHour,
+      aboveRiskFree: netPerHour > hurdlePerHour,
       steps: [
         'Wallet & Network Prep: Bridge $' + capital.toLocaleString('en-US') + ' + $' + Math.max(15, estGasTotal * 2) + ' gas buffer to ' + gas.chain + ' (est. 10 mins, ~$' + Math.min(8, Math.max(1, Math.round(gas.gasUsd))) + ' bridge fee).',
         core,

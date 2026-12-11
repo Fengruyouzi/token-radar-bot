@@ -55,6 +55,12 @@
     return (n >= 0 ? '+' : '') + n.toFixed(1) + '%';
   }
 
+  function fmtHr(n) {
+    if (n >= 1000) return '$' + Math.round(n).toLocaleString('en-US');
+    if (n >= 1) return '$' + n.toFixed(2);
+    return '$' + n.toFixed(4);
+  }
+
   function esc(s) {
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
@@ -112,7 +118,7 @@
               '<div style="display:flex;gap:8px;align-items:center;">' +
                 '<span class="badge ' + (row.w ? 'b-wl' : 'b-disc') + '">' + (row.w ? 'WATCHLIST' : 'DISCOVERY') + '</span>' +
                 '<span class="badge b-cat">' + esc(row.c) + '</span>' +
-                '<span class="proto-slug">Rank #' + row.r + '</span>' +
+                '<span class="proto-slug">Rank #' + row.r + ' [' + row.rl + '–' + row.rh + ' bootstrap]</span>' +
               '</div>' +
               '<h2 style="margin:6px 0 2px;font-size:20px;">' + esc(row.n) + '</h2>' +
               '<div class="proto-slug">' + esc(row.s) + ' · Chains: ' + esc((row.ch || []).join(', ')) + '</div>' +
@@ -133,6 +139,12 @@
           '</div>' +
           '<div class="section-title">Actionable Farm Playbook (Est. $' + plan.estCostUsd + ' Gas · ' + plan.estHoldDays + 'd Hold)</div>' +
           '<ul class="step-list">' + stepsHtml + '</ul>' +
+          '<div class="section-title">Farm Economics — Net per Hour vs Risk-Free Hurdle</div>' +
+          '<div class="verdict-box ' + (plan.aboveRiskFree ? 'v-above' : 'v-below') + '">' +
+            '<div>Net <strong class="num">' + fmtHr(plan.netPerHourUsd) + '/hr</strong> of active farming — expected value minus gas, over ~' + plan.estHours.toFixed(1) + ' hrs on $' + plan.capitalUsd.toLocaleString('en-US') + ' capital</div>' +
+            '<div>Risk-free hurdle <strong class="num">' + fmtHr(plan.hurdlePerHourUsd) + '/hr</strong> — the same capital parked at 4.0% p.a. (T-bill assumption)</div>' +
+            '<div><strong>' + (plan.aboveRiskFree ? 'Above' : 'Below') + ' the risk-free hurdle</strong> · expected value is the model’s claim, not a promised payout</div>' +
+          '</div>' +
           '<div class="section-title">Live-Token Category Comps (' + esc(row.c) + ' · ' + bench.n + ' peers)</div>' +
           peersHtml +
         '</div>' +
@@ -144,8 +156,21 @@
     var filtered = getFilteredRows();
     var totalImplied = data.rows.reduce(function (s, r) { return s + r.iv; }, 0);
     var validationLine = data.validation
-      ? 'Held-out validation (2 seeds, 80/20, n=' + data.validation.nTest + '/split): launch-odds AUC ' + data.validation.oddsAuc.toFixed(2) + ' · Brier ' + data.validation.oddsBrier.toFixed(3) + ' · size-curve slope ' + (data.size_curve ? data.size_curve.slope.toFixed(3) : '—')
+      ? 'Held-out validation (2 seeds, 80/20, n=' + data.validation.nTest + '/split): launch-odds AUC ' + data.validation.oddsAuc.toFixed(2) + ' · Brier ' + data.validation.oddsBrier.toFixed(3) + ' · size-curve slope ' + (data.size_curve ? data.size_curve.slope.toFixed(3) : '—') + ' · rank ranges: 5–95% over 200 bootstrap resamples of the live-token peers'
       : '';
+    var integrityHtml = '';
+    if (data.integrity) {
+      var ig = data.integrity;
+      var exclTotal = Object.keys(ig.excluded_by_category).reduce(function (s, k) { return s + ig.excluded_by_category[k]; }, 0) + ig.excluded_by_name;
+      var exclParts = Object.keys(ig.excluded_by_category).sort(function (a, b) { return ig.excluded_by_category[b] - ig.excluded_by_category[a]; }).map(function (c) { return c + ' ' + ig.excluded_by_category[c]; });
+      if (ig.excluded_by_name > 0) exclParts.push('name rule ' + ig.excluded_by_name);
+      integrityHtml =
+        '<div class="integrity-strip">' +
+          '<strong>Integrity — ' + ig.total + ' protocols in snapshot:</strong> ' +
+          ig.launched + ' record a token · ' + exclTotal + ' excluded (' + exclParts.join(', ') + ') · ' +
+          '<strong>' + ig.ranked + ' ranked</strong> — every eligible pre-token protocol, nothing hidden' +
+        '</div>';
+    }
     var formulaText = 'Expected = TVL × FittedSizeCurve(log mcap on log TVL) × Growth[-50%,+100%] × Maturity(days) × P(launch)';
     if (data.size_curve) formulaText += ' · size curve slope ' + data.size_curve.slope.toFixed(3) + ', intercept ' + data.size_curve.intercept.toFixed(2);
     var detailRow = state.detailSlug ? data.rows.find(function (r) { return r.s === state.detailSlug; }) : null;
@@ -185,11 +210,11 @@
         th('o', 'P(launch)', true) +
         th('iv', 'Expected Value', true) +
         '</tr></thead><tbody>' +
-        filtered.slice(0, 120).map(function (r) {
+        filtered.slice(0, 250).map(function (r) {
           var gCls = r.g === null ? '' : r.g >= 0 ? 'pos' : 'neg';
           var pctBar = Math.max(4, Math.min(100, Math.round((r.iv / maxIv) * 100)));
           return '<tr data-slug="' + esc(r.s) + '" class="' + (state.detailSlug === r.s ? 'selected' : '') + '">' +
-            '<td class="num">#' + r.r + '</td>' +
+            '<td class="num">#' + r.r + ' <span class="rank-range">[' + r.rl + '–' + r.rh + ']</span></td>' +
             '<td><div class="proto-name">' + esc(r.n) + '</div><div class="proto-slug">' + esc(r.s) + '</div></td>' +
             '<td><span class="badge ' + (r.w ? 'b-wl' : 'b-disc') + '">' + (r.w ? 'Watchlist' : 'Discovery') + '</span></td>' +
             '<td><span class="badge b-cat">' + esc(r.c) + '</span></td>' +
@@ -218,8 +243,9 @@
             '<div class="pill">Global MCap/TVL <strong>' + data.global_median_mcap_tvl.toFixed(3) + 'x</strong></div>' +
           '</div>' +
         '</div>' +
+        integrityHtml +
         '<div class="kpis">' +
-          '<div class="kpi"><div class="kpi-label">Pre-Token Ranked</div><div class="kpi-val num">' + data.rows.length + '</div><div class="kpi-sub">Excluded CEX, Bridge, Liquid Staking</div></div>' +
+          '<div class="kpi"><div class="kpi-label">Pre-Token Ranked</div><div class="kpi-val num">' + data.rows.length + '</div><div class="kpi-sub">Every eligible pre-token protocol</div></div>' +
           '<div class="kpi"><div class="kpi-label">Watchlist Coverage</div><div class="kpi-val num" style="color:var(--amber);">' + data.watchlist_count + ' / 40</div><div class="kpi-sub">100% floor >= $50M covered</div></div>' +
           '<div class="kpi"><div class="kpi-label">Early Discovery</div><div class="kpi-val num" style="color:var(--emerald);">' + data.discovery_count + '</div><div class="kpi-sub">Pre-token radar alpha</div></div>' +
           '<div class="kpi"><div class="kpi-label">Total Expected Value</div><div class="kpi-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="kpi-sub">Aggregate modeled launch FDV × P(launch)</div></div>' +
