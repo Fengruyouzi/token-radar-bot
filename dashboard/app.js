@@ -74,6 +74,7 @@
     var list = data.rows.filter(function (r) {
       if (state.tier === 'watchlist' && r.w !== 1) return false;
       if (state.tier === 'discovery' && r.w !== 0) return false;
+      if (state.tier === 'above' && !(r.nh > r.hr)) return false;
       if (state.tier === 'momentum' && (r.g === null || r.g < 5)) return false;
       if (state.category !== 'all' && r.c !== state.category) return false;
       if (state.chain !== 'all' && (r.ch || []).indexOf(state.chain) === -1) return false;
@@ -110,7 +111,7 @@
       return '<li class="step-item"><span class="step-num">' + (idx + 1) + '</span><span>' + esc(st) + '</span></li>';
     }).join('');
 
-    var checkVal = window.RadarModel.computeImpliedValue(row.t, row.m, row.g, row.ad);
+    var checkVal = window.RadarModel.computeImpliedValue(row.t, row.m, row.gf, row.mf);
     return (
       '<div class="detail-backdrop" id="detail-backdrop">' +
         '<div class="detail-drawer">' +
@@ -129,22 +130,22 @@
           '<div class="section-title">Expected-Value Breakdown — Base Implied × P(launch)</div>' +
           '<div class="math-grid">' +
             '<div class="math-box"><div class="k">TVL</div><div class="v num">' + fmtUsd(row.t) + '</div></div>' +
-            '<div class="math-box"><div class="k">Fitted Multiple</div><div class="v num">' + row.m.toFixed(3) + 'x</div></div>' +
-            '<div class="math-box"><div class="k">Growth [' + row.cg.toFixed(1) + '%]</div><div class="v num">' + row.gf.toFixed(3) + 'x</div></div>' +
-            '<div class="math-box"><div class="k">Maturity [' + row.ad + 'd]</div><div class="v num">' + row.mf.toFixed(3) + 'x</div></div>' +
-            '<div class="math-box"><div class="k">P(launch) — fitted</div><div class="v num">' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</div></div>' +
+            '<div class="math-box"><div class="k">Huber Multiple</div><div class="v num">' + row.m.toFixed(3) + 'x</div></div>' +
+            '<div class="math-box"><div class="k">7d Growth (odds)</div><div class="v num">' + fmtPct(row.g) + '</div></div>' +
+            '<div class="math-box"><div class="k">Age (odds)</div><div class="v num">' + (row.ae ? '~' : '') + row.ad + 'd</div></div>' +
+            '<div class="math-box"><div class="k">P(launch) — IRLS</div><div class="v num">' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</div></div>' +
           '</div>' +
           '<div class="formula-bar" style="margin-top:10px;">' +
-            '<span>Expected Launch Value = base ' + fmtUsd(checkVal.implied) + ' × P(launch) ' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</span>' +
+            '<span>Expected Launch Value = base ' + fmtUsd(checkVal.implied) + ' (TVL × HuberMult) × P(launch) ' + (row.o !== undefined ? row.o.toFixed(2) : '—') + '</span>' +
             '<strong class="num" style="font-size:16px;color:var(--sky);">' + fmtUsd(row.iv) + '</strong>' +
           '</div>' +
           '<div class="section-title">Actionable Farm Playbook (Est. $' + plan.estCostUsd + ' Gas · ' + plan.estHoldDays + 'd Hold)</div>' +
           '<ul class="step-list">' + stepsHtml + '</ul>' +
           '<div class="section-title">Farm Economics — Net per Hour vs Risk-Free Hurdle</div>' +
           '<div class="verdict-box ' + (plan.aboveRiskFree ? 'v-above' : 'v-below') + '">' +
-            '<div>Est. wallet airdrop <strong class="num">$' + plan.walletExpectedUsd.toFixed(2) + '</strong> on $' + plan.capitalUsd.toLocaleString('en-US') + ' capital (10% pool · ' + plan.estHoldDays + 'd/180d season; 5%–20% range: $' + (plan.walletExpectedUsd * 0.5).toFixed(2) + '–$' + (plan.walletExpectedUsd * 2).toFixed(2) + ')</div>' +
+            '<div>Est. wallet airdrop <strong class="num">$' + plan.walletExpectedUsd.toFixed(2) + '</strong> on $' + plan.capitalUsd.toLocaleString('en-US') + ' capital (10% pool · 5%–20% range: $' + (plan.walletExpectedUsd * 0.5).toFixed(2) + '–$' + (plan.walletExpectedUsd * 2).toFixed(2) + ')</div>' +
             '<div>Net <strong class="num">' + fmtHr(plan.netPerHourUsd) + '/hr</strong> over ~' + plan.estHours.toFixed(1) + ' active hrs (after $' + plan.estCostUsd + ' gas) vs risk-free hurdle <strong class="num">' + fmtHr(plan.hurdlePerHourUsd) + '/hr</strong> ($' + plan.opportunityCostUsd.toFixed(2) + ' T-bill opportunity cost over ' + plan.estHoldDays + 'd lock at 4.0% p.a.)</div>' +
-            '<div><strong>' + (plan.aboveRiskFree ? 'Above' : 'Below') + ' the risk-free hurdle</strong> · ' + (plan.aboveRiskFree ? 'favorable capital-to-TVL ratio under 5% airdrop assumption' : 'heavy TVL dilution for retail capital; farm only alongside organic yield') + '</div>' +
+            '<div><strong>' + (plan.aboveRiskFree ? 'Above' : 'Below') + ' the risk-free hurdle</strong> · ' + (plan.aboveRiskFree ? 'favorable capital-to-TVL ratio under 10% airdrop assumption' : 'heavy TVL dilution for retail capital; farm only alongside organic yield') + '</div>' +
           '</div>' +
           '<div class="section-title">Live-Token Category Comps (' + esc(row.c) + ' · ' + bench.n + ' peers)</div>' +
           peersHtml +
@@ -156,6 +157,7 @@
   function render() {
     var filtered = getFilteredRows();
     var totalImplied = data.rows.reduce(function (s, r) { return s + r.iv; }, 0);
+    var aboveCount = data.rows.filter(function (r) { return r.nh > r.hr; }).length;
     var integrityHtml = '';
     if (data.integrity) {
       var ig = data.integrity;
@@ -169,18 +171,23 @@
           '<strong>' + ig.ranked + ' ranked</strong> — every eligible pre-token protocol, nothing hidden' +
         '</div>';
     }
-    var formulaText = 'Expected = TVL × FittedSizeCurve(log mcap on log TVL) × Growth[-50%,+100%] × Maturity(days) × P(launch)';
-    if (data.size_curve) formulaText += ' · size curve slope ' + data.size_curve.slope.toFixed(3) + ', intercept ' + data.size_curve.intercept.toFixed(2);
+    var formulaText = 'Expected = TVL × HuberCatMultiple(TVL, Cat) × P(launch, 10-feature LOO IRLS + Platt)';
+    if (data.value_model) formulaText += ' · Huber MAD ' + data.value_model.mad.toFixed(2) + ', slope ' + data.size_curve.slope.toFixed(3);
     var heroHtml = '';
     if (data.validation && data.size_curve && data.integrity) {
+      var valCard = data.validation.wfValueFactor !== undefined
+        ? '<div class="evidence-stat"><div class="evidence-label">Value Scale (Huber)</div><div class="evidence-val num">' + data.validation.wfValueFactor.toFixed(2) + 'x</div><div class="evidence-sub">WF vs ' + (data.validation.wfBaselineFactor ? data.validation.wfBaselineFactor.toFixed(2) + 'x base' : 'const') + ' · CV r=' + data.validation.valueCorr.toFixed(2) + '</div></div>'
+        : '<div class="evidence-stat"><div class="evidence-label">Value Error (Held-out)</div><div class="evidence-val num">' + data.validation.valueFactor.toFixed(2) + 'x</div><div class="evidence-sub">median factor · r = ' + data.validation.valueCorr.toFixed(2) + '</div></div>';
+      var wfAucSub = data.validation.wfOddsAuc !== undefined ? ('CV · WF ' + data.validation.wfOddsAuc.toFixed(2)) : 'held-out · higher is better';
+      var wfBrierSub = data.validation.wfOddsBrier !== undefined ? ('CV · WF ' + data.validation.wfOddsBrier.toFixed(3)) : 'held-out · lower is better';
       heroHtml =
         '<div class="evidence-hero">' +
           '<div class="evidence-title">Fitted, not asserted — every number on this board is measured, not assumed.</div>' +
-          '<div class="evidence-method">Launch-odds model + size curve fitted on this snapshot only · held-out validation twice (seeds 7, 42), 80/20 split, n=' + data.validation.nTest + '/split · rank ranges 5–95% over 200 bootstrap resamples · no hardcoded multiples, no protocol names</div>' +
+          '<div class="evidence-method">10-feature LOO IRLS launch-odds + Huber scale curve fitted on this snapshot only · 5-fold grouped CV + Temporal Walk-Forward · 200× synchronized bootstrap · no hardcoded multiples</div>' +
           '<div class="evidence-stats">' +
-            '<div class="evidence-stat"><div class="evidence-label">Launch-odds AUC</div><div class="evidence-val num">' + data.validation.oddsAuc.toFixed(2) + '</div><div class="evidence-sub">held-out · higher is better</div></div>' +
-            '<div class="evidence-stat"><div class="evidence-label">Brier Score</div><div class="evidence-val num">' + data.validation.oddsBrier.toFixed(3) + '</div><div class="evidence-sub">held-out · lower is better</div></div>' +
-            '<div class="evidence-stat"><div class="evidence-label">Size-curve Slope</div><div class="evidence-val num">' + data.size_curve.slope.toFixed(3) + '</div><div class="evidence-sub">log mcap on log TVL</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Launch-odds AUC</div><div class="evidence-val num">' + data.validation.oddsAuc.toFixed(2) + '</div><div class="evidence-sub">' + wfAucSub + '</div></div>' +
+            '<div class="evidence-stat"><div class="evidence-label">Brier Score</div><div class="evidence-val num">' + data.validation.oddsBrier.toFixed(3) + '</div><div class="evidence-sub">' + wfBrierSub + '</div></div>' +
+            valCard +
             '<div class="evidence-stat"><div class="evidence-label">Coverage</div><div class="evidence-val num">' + data.integrity.ranked + ' / ' + data.integrity.total + '</div><div class="evidence-sub">ranked · ' + data.watchlist_count + '/40 watchlist</div></div>' +
             '<div class="evidence-stat"><div class="evidence-label">Total Expected Value</div><div class="evidence-val num" style="color:var(--sky);">' + fmtUsd(totalImplied) + '</div><div class="evidence-sub">Σ expected value (P(launch) applied)</div></div>' +
           '</div>' +
@@ -242,7 +249,7 @@
             '<td class="r num">' + (r.o !== undefined ? r.o.toFixed(2) : '—') + '</td>' +
             '<td class="r num" style="font-weight:700;color:var(--sky);"><span class="val-wrap"><span class="val-bar"><span class="val-fill" style="width:' + pctBar + '%"></span></span>' + fmtUsd(r.iv) + '</span></td>' +
           '<td class="r num">' + fmtHr(r.nh) + '</td>' +
-          '<td><span class="badge ' + (r.nh > r.hr ? 'b-disc' : 'b-wl') + '">' + (r.nh > r.hr ? 'Above' : 'Below') + '</span></td>' +
+          '<td><span class="badge ' + (r.nh > r.hr ? 'b-disc' : 'b-muted') + '">' + (r.nh > r.hr ? 'Above' : 'Below') + '</span></td>' +
           '</tr>';
         }).join('') +
         '</tbody></table>';
@@ -269,6 +276,7 @@
             '<button class="tab ' + (state.tier === 'all' ? 'active' : '') + '" data-tier="all">All Pre-Token (' + data.rows.length + ')</button>' +
             '<button class="tab ' + (state.tier === 'watchlist' ? 'active' : '') + '" data-tier="watchlist">Watchlist (' + data.watchlist_count + ')</button>' +
             '<button class="tab ' + (state.tier === 'discovery' ? 'active' : '') + '" data-tier="discovery">Discovery (' + data.discovery_count + ')</button>' +
+            '<button class="tab ' + (state.tier === 'above' ? 'active' : '') + '" data-tier="above">Above Hurdle (' + aboveCount + ')</button>' +
             '<button class="tab ' + (state.tier === 'momentum' ? 'active' : '') + '" data-tier="momentum">7d Growth &gt; 5%</button>' +
             '<button class="tab ' + (state.tier === 'live' ? 'active' : '') + '" data-tier="live">Live Token Comps</button>' +
           '</div>' +

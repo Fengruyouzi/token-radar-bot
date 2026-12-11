@@ -233,6 +233,7 @@ tbody tr.selected { background: rgba(56, 189, 248, 0.12); }
 }
 .b-wl { background: var(--amber-bg); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.3); }
 .b-disc { background: var(--emerald-bg); color: var(--emerald); border: 1px solid rgba(16, 185, 129, 0.3); }
+.b-muted { background: rgba(100, 116, 139, 0.14); color: var(--muted); border: 1px solid rgba(100, 116, 139, 0.25); }
 .b-cat { background: #1e293b; color: #cbd5e1; }
 .pos { color: var(--emerald); }
 .neg { color: var(--rose); }

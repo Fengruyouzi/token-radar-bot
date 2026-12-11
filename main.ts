@@ -41,14 +41,14 @@ const inputPath = readArg(
 const outDir = process.env.MAKEFUN_OUTPUT_DIR || '/output';
 
 const snapshot = JSON.parse(readFileSync(inputPath, 'utf8')) as Snapshot;
-const { board, payload } = buildRadarModel(snapshot);
+const { board, payload, diagnostics } = buildRadarModel(snapshot);
 
 mkdirSync(outDir, { recursive: true });
 
 const boardJson = JSON.stringify(
   {
     as_of: snapshot.as_of,
-    formula: 'expected_value_usd = tvl_usd * fitted_size_curve_multiple(log mcap on log tvl) * growth_factor[-50%,+100%] * maturity_factor(age_days) * P(launch, logistic regression on snapshot)',
+    formula: 'expected_value_usd = tvl_usd * huber_cat_multiple(TVL, Cat) * P(launch, 10-feature LOO IRLS logistic + Platt)',
     rows: board.map((r) => ({
       slug: r.slug,
       name: r.name,
@@ -98,4 +98,16 @@ console.log(
 );
 console.log(
   `token-radar: wrote board.json (${boardJson.length}B), data.js (${dataJs.length}B), dashboard (${dashFiles.length + 1} files), screenshots (${shotFiles.length}), dossier.json (${dossierBytes.length}B)`
+);
+console.log(
+  `mvp12-odds: cvAUC=${diagnostics.cvOddsAuc} cvBrier=${diagnostics.cvOddsBrier} | wfAUC=${diagnostics.wfOddsAuc} wfBrier=${diagnostics.wfOddsBrier} (70/30: ${diagnostics.wf70OddsAuc}/${diagnostics.wf70OddsBrier}, 80/20: ${diagnostics.wf80OddsAuc}/${diagnostics.wf80OddsBrier})`
+);
+console.log(
+  `mvp12-value: cvCorr=${diagnostics.cvValueCorr} cvFactor=${diagnostics.cvValueFactor}x | wfCorr=${diagnostics.wfValueCorr} wfFactor=${diagnostics.wfValueFactor}x (vs constBase=${diagnostics.wfBaselineFactor}x)`
+);
+console.log(
+  `mvp12-board: top15DistinctMult=${diagnostics.top15DistinctMult} | top10NonDegenerateRanks=${diagnostics.top10NonDegenerateRanks}/10 | above=${diagnostics.aboveCount} below=${diagnostics.belowCount} | clamped=${diagnostics.clampedCount} | dataJs=${dataJs.length}B`
+);
+console.log(
+  `huber-downweighted-top5: ${diagnostics.downweightedTop5.map((d) => `${d.slug}(${d.category},w=${d.weight},r=${d.logResid})`).join(', ')}`
 );

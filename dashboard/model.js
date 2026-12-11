@@ -1,14 +1,12 @@
 (function (global) {
-  function computeImpliedValue(tvlUsd, categoryMultiple, change7dPct, ageDays) {
-    var clampedPct = Math.max(-50, Math.min(100, change7dPct === null || change7dPct === undefined ? 0 : change7dPct));
-    var growthFactor = 1 + 0.40 * (clampedPct / 100);
-    var maturityFactor = 0.85 + 0.45 * Math.min(1, Math.log1p(ageDays) / Math.log1p(730));
-    var implied = Math.max(1, Math.round(tvlUsd * categoryMultiple * growthFactor * maturityFactor));
+  function computeImpliedValue(tvlUsd, fittedMultiple, growthFactor, maturityFactor) {
+    var gf = (growthFactor === null || growthFactor === undefined) ? 1 : growthFactor;
+    var mf = (maturityFactor === null || maturityFactor === undefined) ? 1 : maturityFactor;
+    var implied = Math.max(1, Math.round(tvlUsd * fittedMultiple * gf * mf));
     return {
       implied: implied,
-      clampedPct: clampedPct,
-      growthFactor: Math.round(growthFactor * 1e4) / 1e4,
-      maturityFactor: Math.round(maturityFactor * 1e4) / 1e4
+      growthFactor: Math.round(gf * 1e3) / 1e3,
+      maturityFactor: Math.round(mf * 1e3) / 1e3
     };
   }
 
@@ -67,14 +65,13 @@
 
     // Farm economics (same arithmetic as lib/model.ts farmEconomics):
     // a retail wallet's expected airdrop = protocol expected value x 10%
-    // pool share x (capital / TVL) x season share (holdDays / 180d);
+    // pool share x (capital / TVL) for the TGE campaign;
     // the risk-free hurdle is the same capital parked at 4.0% p.a.
     // (T-bill assumption) over the whole lockup, per active hour.
     // row.nh / row.hr carry the same numbers.
     var hours = Math.round((holdDays / 7) * 12 + 25) / 60;
     var safeTvl = Math.max(capital, row.t || 1);
-    var seasonShare = Math.min(1, holdDays / 180);
-    var walletExpected = Math.round(row.iv * 0.10 * (capital / safeTvl) * seasonShare * 100) / 100;
+    var walletExpected = Math.round(row.iv * 0.10 * (capital / safeTvl) * 100) / 100;
     var oppCost = Math.round(capital * 0.04 * (holdDays / 365) * 100) / 100;
     var netPerHour = Math.round(((walletExpected - estGasTotal) / hours) * 100) / 100;
     var hurdlePerHour = Math.round((oppCost / hours) * 100) / 100;
